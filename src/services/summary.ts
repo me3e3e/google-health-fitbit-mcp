@@ -67,12 +67,30 @@ async function dailyBundle(client: Pick<GoogleHealthClient, "dailyRollup" | "rec
     safe(() => client.dailyRollup({ dataType: "distance", startDate: date, endDate }), "dailyRollUp:distance"),
     safe(() => client.dailyRollup({ dataType: "total-calories", startDate: date, endDate }), "dailyRollUp:total-calories"),
     safe(() => client.dailyRollup({ dataType: "active-zone-minutes", startDate: date, endDate }), "dailyRollUp:active-zone-minutes"),
-    safe(() => client.reconcileDataPoints({ dataType: "daily-resting-heart-rate", filter: `daily_resting_heart_rate.interval.civil_start_time >= "${date}" AND daily_resting_heart_rate.interval.civil_start_time < "${endDate}"`, pageSize: 25 }), "reconcile:daily-resting-heart-rate"),
-    safe(() => client.reconcileDataPoints({ dataType: "sleep", filter: `sleep.interval.civil_start_time >= "${date}" AND sleep.interval.civil_start_time < "${endDate}"`, pageSize: 25, dataSourceFamily: "users/me/dataSourceFamilies/google-wearables" }), "reconcile:sleep"),
-    safe(() => client.reconcileDataPoints({ dataType: "daily-heart-rate-variability", filter: `daily_heart_rate_variability.interval.civil_start_time >= "${date}" AND daily_heart_rate_variability.interval.civil_start_time < "${endDate}"`, pageSize: 25 }), "reconcile:daily-heart-rate-variability"),
+    // "daily-resting-heart-rate" is a Daily-kind type keyed by a {year, month, day} `date` object,
+    // not an `interval` — there is no interval.civil_start_time field to filter on, so previously
+    // this always matched zero points. Fetch recent points unfiltered and match the date client-side.
+    safe(() => client.reconcileDataPoints({ dataType: "daily-resting-heart-rate", pageSize: 25 }), "reconcile:daily-resting-heart-rate"),
+    // Sleep is a Session-kind type and interval.civil_start_time is a valid filter field for it,
+    // but restricting to the google-wearables family excludes Fitbit trackers entirely (Fitbit
+    // sleep data lives outside that family). Drop the family restriction so Fitbit sources match too.
+    safe(() => client.reconcileDataPoints({ dataType: "sleep", filter: `sleep.interval.civil_start_time >= "${date}" AND sleep.interval.civil_start_time < "${endDate}"`, pageSize: 25 }), "reconcile:sleep"),
+    // Same Daily-kind field issue as resting heart rate above.
+    safe(() => client.reconcileDataPoints({ dataType: "daily-heart-rate-variability", pageSize: 25 }), "reconcile:daily-heart-rate-variability"),
     safe(() => client.dailyRollup({ dataType: "weight", startDate: date, endDate }), "dailyRollUp:weight")
   ]);
   return { date, steps, distance, calories, activeZoneMinutes, heartRate, sleep, hrv, weight };
+}
+
+function matchesCivilDate(record: UnknownRecord, date: string): boolean {
+  const dateObj = record.date;
+  if (!isObject(dateObj)) return false;
+  const year = numberFrom(dateObj.year);
+  const month = numberFrom(dateObj.month);
+  const day = numberFrom(dateObj.day);
+  if (year === undefined || month === undefined || day === undefined) return false;
+  const [targetYear, targetMonth, targetDay] = date.split("-").map(Number);
+  return year === targetYear && month === targetMonth && day === targetDay;
 }
 
 function firstRollup(payload: unknown, key: string): UnknownRecord {
@@ -156,8 +174,12 @@ function dailyStats(bundle: Awaited<ReturnType<typeof dailyBundle>>) {
   const calories = firstRollup(bundle.calories, "totalCalories");
   const activeZoneMinutes = firstRollup(bundle.activeZoneMinutes, "activeZoneMinutes");
   const weight = firstRollup(bundle.weight, "weight");
-  const heartPoint = reconciled(bundle.heartRate)[0];
-  const hrvPoint = reconciled(bundle.hrv)[0];
+  const heartPoint = reconciled(bundle.heartRate)
+    .map((point) => isObject(point.dailyRestingHeartRate) ? point.dailyRestingHeartRate as UnknownRecord : {})
+    .find((point) => matchesCivilDate(point, bundle.date)) ?? {};
+  const hrvPoint = reconciled(bundle.hrv)
+    .map((point) => isObject(point.dailyHeartRateVariability) ? point.dailyHeartRateVariability as UnknownRecord : {})
+    .find((point) => matchesCivilDate(point, bundle.date)) ?? {};
 
   const stepsVal = findNestedNumber(steps, ["countSum", "count"]);
   const distanceVal = distanceMeters(distance);
@@ -165,7 +187,7 @@ function dailyStats(bundle: Awaited<ReturnType<typeof dailyBundle>>) {
   const azmVal = activeZoneTotal(activeZoneMinutes);
   const sleepVal = sleepMinutes(reconciled(bundle.sleep));
   const heartVal = findNestedNumber(heartPoint, ["beatsPerMinute", "bpm", "value", "restingHeartRate"]);
-  const hrvVal = findNestedNumber(hrvPoint, ["rmssd", "rmssdMillis", "value"]);
+  const hrvVal = findNestedNumber(hrvPoint, ["averageHeartRateVariabilityMilliseconds", "rmssd", "rmssdMillis", "value"]);
   const weightVal = weightKg(weight);
 
   return {
