@@ -31,8 +31,19 @@ const fakeClient = {
       };
     }
     if (dataType === 'sleep') {
-      // No dataSourceFamily filter now, so a Fitbit-sourced point (platform: FITBIT) must still match.
-      return { dataPoints: [{ dataSource: { platform: 'FITBIT' }, sleep: { summary: { minutesAsleep: '430' } } }] };
+      // No dataSourceFamily filter now, and no interval filter (API rejects it) — a
+      // Fitbit-sourced point with a real interval must still match the target civil date.
+      return {
+        dataPoints: [
+          {
+            dataSource: { platform: 'FITBIT' },
+            sleep: {
+              interval: { startTime: `${todayStr()}T10:00:00Z`, startUtcOffset: '7200s' },
+              summary: { minutesAsleep: '430' }
+            }
+          }
+        ]
+      };
     }
     if (dataType === 'daily-heart-rate-variability') {
       return {
